@@ -87,59 +87,7 @@ void ld2410cSetup(void) {
 
 
 
-// Dedicated asynchronous event receiver task
-// void ld2410cEventTask(void *pvParameter) {
-//     uart_event_t event;
-//     uint8_t *dtbuf = (uint8_t *)malloc(BUF_SIZE);
-//     uint8_t data[BUF_SIZE];
-//     uint8_t frame_buf[23];
 
-
-//     //need to separate the reading of the data from the parsing of the data, so that the parser can be tested independently of the UART driver. The parser will be a separate function that takes in a buffer and returns a struct with the parsed data.
-    
-//     for (;;) {
-//        // Read incoming bytes from the sensor (timeout after 20ms)
-//         int len = uart_read_bytes(UART_NUM, data, BUF_SIZE, pdMS_TO_TICKS(20));
-        
-//         if (len > 0) {
-//             for (int i = 0; i < len; i++) {
-//                 // Shift frame buffer left by 1 byte and insert the newest byte
-//                 for (int j = 0; j < 22; j++) {
-//                     frame_buf[j] = frame_buf[j + 1];
-//                 }
-//                 frame_buf[22] = data[i];
-
-//                 // Check for Header (F4 F3 F2 F1) and Footer (F8 F7 F6 F5)
-//                 if (frame_buf[0] == 0xF4 && frame_buf[1] == 0xF3 && 
-//                     frame_buf[2] == 0xF2 && frame_buf[3] == 0xF1 &&
-//                     frame_buf[19] == 0xF8 && frame_buf[20] == 0xF7 && 
-//                     frame_buf[21] == 0xF6 && frame_buf[22] == 0xF5) {
-                    
-//                     // Verify data type is Basic Reporting Mode (0x02)
-//                     if (frame_buf[6] == 0x02) {
-//                         uint8_t state = frame_buf[8];
-//                         uint16_t moving_dist = frame_buf[9] | (frame_buf[10] << 8);
-//                         uint8_t moving_energy = frame_buf[11];
-//                         uint16_t stat_dist = frame_buf[12] | (frame_buf[13] << 8);
-//                         uint8_t stat_energy = frame_buf[14];
-//                         uint16_t detect_dist = frame_buf[15] | (frame_buf[16] << 8);
-
-//                         const char *state_str = "None";
-//                         if (state == 1) state_str = "Moving";
-//                         else if (state == 2) state_str = "Stationary";
-//                         else if (state == 3) state_str = "Both";
-
-//                         // *Verification:* Successful parse prints formatted target metrics to log
-//                         ESP_LOGI(TAG, "State: %-10s | Move: %4dcm (E:%3d) | Stat: %4dcm (E:%3d) | Detect: %4dcm",
-//                                  state_str, moving_dist, moving_energy, stat_dist, stat_energy, detect_dist);
-//                     }
-//                 }
-//             }
-//         }
-//     }
-//     free(dtbuf);
-//     vTaskDelete(NULL);
-// }
 
 void ld2410c_log_data(const ld2410c_target_data_t *d) {
     if (d == NULL || !d->valid) {
