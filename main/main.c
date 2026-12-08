@@ -5,11 +5,17 @@
 #include "freertos/queue.h"
 #include "driver/uart.h"
 #include "esp_err.h"
+#include "driver/ledc.h"
 #include "driver/gpio.h"
 
 #define LED_PIN (2)  // Assuming the LED is connected to GPIO 2
 
-
+#define LEDC_TIMER      LEDC_TIMER_0
+#define LEDC_MODE       LEDC_LOW_SPEED_MODE
+#define LEDC_CHANNEL    LEDC_CHANNEL_0
+#define LEDC_DUTY_RES   LEDC_TIMER_13_BIT // 13-bit resolution (0 to 8191)
+#define LEDC_FREQUENCY  5000
+#define LEDC_MAX_DUTY ((1U << LEDC_DUTY_RES) - 1U)
 
 #define UART_NUM UART_NUM_2
 #define BUF_SIZE (1024)
@@ -60,13 +66,51 @@ void ledSetup(void) {
 }
 
 void ledOn(void) {
-    gpio_set_level(LED_PIN, 1);
+    // Optional: stop an in-progress fade if motion returns mid-fade
+    //ledc_fade_stop(LEDC_MODE, LEDC_CHANNEL);
+
+    // Instant full brightness via LEDC
+    ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, LEDC_MAX_DUTY);
+    ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
+   
 }
 
 void ledOff(void) {
     gpio_set_level(LED_PIN, 0);
 }
 
+
+
+void ledcOff(void) {
+    ledc_set_fade_with_time(LEDC_MODE, LEDC_CHANNEL, 0, 3000);
+    ledc_fade_start(LEDC_MODE, LEDC_CHANNEL, LEDC_FADE_NO_WAIT);
+}
+
+static void ledc_init(void)
+{
+    // 1. Configure the LEDC timer
+    ledc_timer_config_t ledc_timer = {
+        .speed_mode       = LEDC_MODE,
+        .duty_resolution  = LEDC_DUTY_RES,
+        .timer_num        = LEDC_TIMER,
+        .freq_hz          = LEDC_FREQUENCY,
+        .clk_cfg          = LEDC_AUTO_CLK
+    };
+    ESP_ERROR_CHECK(ledc_timer_config(&ledc_timer));
+
+    // 2. Configure the LEDC channel
+    ledc_channel_config_t ledc_channel = {
+        .speed_mode     = LEDC_MODE,
+        .channel        = LEDC_CHANNEL,
+        .timer_sel      = LEDC_TIMER,
+        .intr_type      = LEDC_INTR_DISABLE,
+        .gpio_num       = LED_PIN,
+        .duty           = 0, // Start off (0% duty cycle)
+        .hpoint         = 0
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&ledc_channel));
+    ESP_ERROR_CHECK(ledc_fade_func_install(0));
+}
 
 void ld2410cSetup(void) {
     const int uart_buffer_size = (BUF_SIZE * 2);
@@ -202,13 +246,10 @@ void stateControlTask(void *pvParameter) {
 
                 case LD2410C_STATE_STATIONARY:
                     // Still presence detected -> e.g., keep occupied / avoid premature timeout
-                    ledOff();
-                    break;
-
                 case LD2410C_STATE_NONE:
                 default:
                     // No target detected -> e.g., start vacancy/idle timer
-                    ledOff();
+                    ledcOff();
                     break;
             }
         }
@@ -231,8 +272,9 @@ void ld2410cStartTasks(void) {
 void app_main(void) {
     ESP_LOGI(TAG, "Application Starting up...");
     ld2410cSetup();
-    ledSetup();
-    ledOff();  // Ensure the LED is off initially
+    ledc_init();
+    //ledSetup();
+    //ledOff();  // Ensure the LED is off initially
     ld2410cStartTasks();
    
 }
