@@ -7,6 +7,12 @@
 ✅ LED strip on its own
 Combine everything
 
+## 2026-12-09: LED control task integration
+**Goal:** Seperate the LED control logic from the state control task into its own dedicated task and implement fading behavior for smooth transitions between different LED states.
+**Did:** Created the `updateLedStateTask` and `ledControlTask` to handle LED state updates and the led control commands respectively.
+**Observed:** The LED fades smoothly when movement is no longer detected, and it immediately returns to full brightness when movement is detected again.
+**Surprises / bugs:** Had a bug with the ledc driver crashing when rapidely changing led brightness back to full in the middle a fade. It was trigging the `Interrupt Watchdog` and crashing Core 0, causing the entire system to reboot. Because I was not able to use the `ledc_fade_stop` function to safely stop the fade before setting a new brightness level, I had to forgo using the built-in fade mechanism and instead manually control the LED brightness transitions, allowing me to achieve smooth fading without crashing the driver. LED fade doesn't last the length of time I expected, so this must be fine-tuned futher. 
+**Decisions:** Manually control LED brightness transitions instead of using the built-in fade mechanism to avoid crashes and ensure smooth fading.
 
 ## 2026-11-24: LED integration
 **Goal:** Integrate the LED control with the state control task.
