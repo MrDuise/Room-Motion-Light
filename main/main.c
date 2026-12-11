@@ -67,6 +67,8 @@ static const char *ld2410c_state_to_str(uint8_t state)
 
 static const char *TAG = "MAIN_APP";
 
+static uint32_t last_applied_duty = UINT32_MAX;
+
 
 bool is_moving = false;
 bool ledState = false;
@@ -293,6 +295,10 @@ static uint32_t brightness_to_duty(uint8_t brightness, uint32_t max_duty)
 
 static void apply_duty(uint32_t duty)
 {
+    if (duty == last_applied_duty) {
+        return;
+    }
+    last_applied_duty = duty;
     ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, duty);
     ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
 }
