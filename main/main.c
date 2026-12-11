@@ -144,48 +144,7 @@ void ld2410c_log_data(const ld2410c_target_data_t *d)
              d->detect_dist_cm);
 }
 
-void ld2410cEventTask(void *pvParameter)
-{
-    (void)pvParameter;
 
-    uint8_t data[BUF_SIZE];
-    uint8_t frame_buf[LD2410C_FRAME_LEN] = {0};
-    ld2410c_target_data_t parsed;
-
-    for (;;)
-    {
-        int len = uart_read_bytes(UART_NUM, data, BUF_SIZE, pdMS_TO_TICKS(20));
-
-        if (len > 0)
-        {
-            for (int i = 0; i < len; i++)
-            {
-                // Shift left by 1 byte and append newest byte
-                for (int j = 0; j < LD2410C_FRAME_LEN - 1; j++)
-                {
-                    frame_buf[j] = frame_buf[j + 1];
-                }
-                frame_buf[LD2410C_FRAME_LEN - 1] = data[i];
-
-                if (ld2410c_parse_frame(frame_buf, &parsed))
-                {
-                    ld2410c_log_data(&parsed);
-
-                    // Send to state task; overwrite oldest unread item if queue is full
-                    if (radar_state_queue != NULL &&
-                        xQueueSend(radar_state_queue, &parsed, 0) != pdTRUE)
-                    {
-                        ld2410c_target_data_t dropped;
-                        xQueueReceive(radar_state_queue, &dropped, 0);
-                        xQueueSend(radar_state_queue, &parsed, 0);
-                    }
-                }
-            }
-        }
-    }
-
-    vTaskDelete(NULL);
-}
 
 // Pure parser: no hardware, logging, or RTOS dependencies (easy to unit test)
 bool ld2410c_parse_frame(const uint8_t frame[LD2410C_FRAME_LEN], ld2410c_target_data_t *out)
@@ -381,7 +340,7 @@ void ld2410cStartTasks(void)
         configASSERT(led_command_queue != NULL);
     }
 
-    xTaskCreate(ld2410cEventTask, "ld2410c_uart_task", 4096, NULL, 5, NULL);
+    
     //xTaskCreate(stateControlTask, "state_ctrl_task", 4096, NULL, 5, NULL);
     xTaskCreate(updateLedStateTask, "update_led_state_task", 4096, NULL, 5, NULL);
     xTaskCreate(ledControlTask, "led_ctrl_task", 4096, NULL, 5, NULL);
@@ -391,7 +350,47 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "Application Starting up...");
     ld2410cSetup();
-    ledc_init();
+    //ledc_init();
+
+     uint8_t data[BUF_SIZE];
+    uint8_t frame_buf[LD2410C_FRAME_LEN] = {0};
+    ld2410c_target_data_t parsed;
    
-    ld2410cStartTasks();
+    //ld2410cStartTasks();
+
+    while (1)
+    {
+         for (;;)
+    {
+        int len = uart_read_bytes(UART_NUM, data, BUF_SIZE, pdMS_TO_TICKS(20));
+
+        if (len > 0)
+        {
+            for (int i = 0; i < len; i++)
+            {
+                // Shift left by 1 byte and append newest byte
+                for (int j = 0; j < LD2410C_FRAME_LEN - 1; j++)
+                {
+                    frame_buf[j] = frame_buf[j + 1];
+                }
+                frame_buf[LD2410C_FRAME_LEN - 1] = data[i];
+
+                if (ld2410c_parse_frame(frame_buf, &parsed) && parsed.valid)
+                {
+                    ld2410c_log_data(&parsed);
+
+                    // Send to state task; overwrite oldest unread item if queue is full
+                    // if (radar_state_queue != NULL &&
+                    //     xQueueSend(radar_state_queue, &parsed, 0) != pdTRUE)
+                    // {
+                    //     ld2410c_target_data_t dropped;
+                    //     //xQueueReceive(radar_state_queue, &dropped, 0);
+                    //     //xQueueSend(radar_state_queue, &parsed, 0);
+                    // }
+                }
+            }
+        }
+    }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
 }
