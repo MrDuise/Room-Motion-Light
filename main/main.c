@@ -8,7 +8,7 @@
 #include "driver/ledc.h"
 #include "driver/gpio.h"
 
-#define LED_PIN (2) // Assuming the LED is connected to GPIO 2
+#define LED_PIN (19) // Assuming the LED is connected to GPIO 2
 
 #define LEDC_TIMER LEDC_TIMER_0
 #define LEDC_MODE LEDC_LOW_SPEED_MODE
@@ -16,6 +16,11 @@
 #define LEDC_DUTY_RES LEDC_TIMER_13_BIT // 13-bit resolution (0 to 8191)
 #define LEDC_FREQUENCY 5000
 #define LEDC_MAX_DUTY ((1U << LEDC_DUTY_RES) - 1U)
+
+#define MOVING_ENERGY_THRESHOLD 85U
+#define COOLDOWN_MS 5000U
+#define FADE_DURATION_MS 15000U
+#define LOOP_PERIOD_MS 50U
 
 #define UART_NUM UART_NUM_2
 #define BUF_SIZE (1024)
@@ -32,7 +37,6 @@ typedef enum
     LD2410C_STATE_BOTH = 3
 } ld2410c_target_state_t;
 
-
 typedef struct
 {
     bool valid;
@@ -43,12 +47,6 @@ typedef struct
     uint8_t stat_energy;
     uint16_t detect_dist_cm;
 } ld2410c_target_data_t;
-
-typedef struct
-{
-    uint8_t brightness;
-    uint32_t duration;
-} led_command_t;
 
 static const char *ld2410c_state_to_str(uint8_t state)
 {
@@ -67,26 +65,9 @@ static const char *ld2410c_state_to_str(uint8_t state)
 
 static const char *TAG = "MAIN_APP";
 
-static uint32_t last_applied_duty = UINT32_MAX;
-
-
-bool is_moving = false;
-bool ledState = false;
-
-static QueueHandle_t radar_state_queue = NULL;
-// the queue for sending LED commands, such as turning the LED on or off
-static QueueHandle_t led_command_queue = NULL;
-
 QueueHandle_t uart_queue;
 
 bool ld2410c_parse_frame(const uint8_t frame[LD2410C_FRAME_LEN], ld2410c_target_data_t *out);
-
-
-static bool is_light_on = false;
-
-static volatile bool abort_fade = false;
-static TaskHandle_t fade_task_handle = NULL;
-
 
 static void ledc_init(void)
 {
@@ -144,8 +125,6 @@ void ld2410c_log_data(const ld2410c_target_data_t *d)
              d->detect_dist_cm);
 }
 
-
-
 // Pure parser: no hardware, logging, or RTOS dependencies (easy to unit test)
 bool ld2410c_parse_frame(const uint8_t frame[LD2410C_FRAME_LEN], ld2410c_target_data_t *out)
 {
@@ -184,213 +163,94 @@ bool ld2410c_parse_frame(const uint8_t frame[LD2410C_FRAME_LEN], ld2410c_target_
     return true;
 }
 
-
-
-void updateLedStateTask(void *pvParameter)
+static void apply_duty(uint32_t duty, uint32_t *last_duty)
 {
-    (void)pvParameter;
-    // movement is detected when the moving energy exceeds a certain threshold
-    //  Update the LED state based on the current movement detection status
-    // once movement is not detected, strictly movement, enter a cooldown period before turning off the LED
-    // keep track of the cooldown, how long its been since movement was last detected
-    // once the cooldown period has elapsed, turn dim the LED off
-    // if movement is detected again during the cooldown, reset the cooldown timer
-    // if led is already on, do not change its state
-    // if led is dimming, and movement is detected, immediately turn the LED back on
-
-    // state changes
-    // idle to triggered_lit: movement detected, command to LED Task, Full, fast ramp up
-    // triggered_lit to dimming: no movement detected for 5 sec, command to led task, 0 over 15s
-    // dimming to triggered_lit: movement detected, command to LED Task, Full, fast ramp up from whatever the led is at
-    // dimming to idle: 15 seoncd of dimming, none
-    //  triggered_lit stays triggered_lit as long as movement is detected
-
-    ld2410c_target_data_t rx_data;
-
-    // movement is detected when the moving energy exceeds a certain threshold
-    const uint8_t MOVING_ENERGY_THRESHOLD = 85;
-   
-    led_command_t led_command = {0};
-   
-
-    TickType_t last_movement_time = xTaskGetTickCount();
-    bool dim_triggered = false;
-
-    for (;;)
+    if (duty == *last_duty)
     {
-        BaseType_t got_msg = (radar_state_queue != NULL)
-                                 ? xQueueReceive(radar_state_queue, &rx_data, pdMS_TO_TICKS(100))
-                                 : pdFALSE;
-
-        TickType_t now = xTaskGetTickCount();
-
-        if (got_msg == pdTRUE && rx_data.valid)
-        {
-            if (rx_data.moving_energy >= MOVING_ENERGY_THRESHOLD)
-            {
-                last_movement_time = now;
-                dim_triggered = false;
-
-                led_command.brightness = 255;
-                led_command.duration = 0;
-                xQueueSend(led_command_queue, &led_command, 0);
-            }
-        }
-
-        if (!dim_triggered && ((now - last_movement_time) > pdMS_TO_TICKS(5000)))
-        {
-            dim_triggered = true;
-            led_command.brightness = 0;
-            led_command.duration = 15000U;
-            xQueueSend(led_command_queue, &led_command, 0);
-        }
-    }
-}
-
-static uint32_t brightness_to_duty(uint8_t brightness, uint32_t max_duty)
-{
-    return ((uint32_t)brightness * max_duty) / 255U;
-}
-
-static void apply_duty(uint32_t duty)
-{
-    if (duty == last_applied_duty) {
         return;
     }
-    last_applied_duty = duty;
+    *last_duty = duty;
     ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, duty);
     ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
-}
-
-void ledControlTask(void *pvParameter)
-{
-    (void)pvParameter;
-
-    led_command_t cmd;
-    uint32_t current_duty = 0;
-    bool has_pending_cmd = false;
-
-    apply_duty(current_duty);
-
-    for (;;)
-    {
-        if (!has_pending_cmd)
-        {
-            if (led_command_queue == NULL ||
-                xQueueReceive(led_command_queue, &cmd, portMAX_DELAY) != pdTRUE)
-            {
-                continue;
-            }
-        }
-        has_pending_cmd = false;
-
-        uint32_t target_duty = brightness_to_duty(cmd.brightness, LEDC_MAX_DUTY);
-
-        if (cmd.duration == 0)
-        {
-            current_duty = target_duty;
-            apply_duty(current_duty);
-            continue;
-        }
-
-        const uint32_t step_ms = 50U;
-        uint32_t steps = cmd.duration / step_ms;
-        if (steps == 0)
-        {
-            steps = 1;
-        }
-        uint32_t delay_ms = cmd.duration / steps;
-        if (delay_ms == 0)
-        {
-            delay_ms = 1;
-        }
-
-        int32_t start_duty = (int32_t)current_duty;
-        int32_t end_duty = (int32_t)target_duty;
-
-        for (uint32_t i = 1; i <= steps; i++)
-        {
-            int32_t next_duty = start_duty +
-                (((end_duty - start_duty) * (int32_t)i) / (int32_t)steps);
-            current_duty = (uint32_t)next_duty;
-            apply_duty(current_duty);
-
-            led_command_t incoming;
-            if (xQueueReceive(led_command_queue, &incoming, pdMS_TO_TICKS(delay_ms)) == pdTRUE)
-            {
-                cmd = incoming;
-                has_pending_cmd = true;
-                break;
-            }
-        }
-    }
-}
-
-
-void ld2410cStartTasks(void)
-{
-    if (radar_state_queue == NULL)
-    {
-        radar_state_queue = xQueueCreate(10, sizeof(ld2410c_target_data_t));
-        configASSERT(radar_state_queue != NULL);
-    }
-    if (led_command_queue == NULL)
-    {
-        led_command_queue = xQueueCreate(10, sizeof(led_command_t));
-        configASSERT(led_command_queue != NULL);
-    }
-
-    
-    //xTaskCreate(stateControlTask, "state_ctrl_task", 4096, NULL, 5, NULL);
-    xTaskCreate(updateLedStateTask, "update_led_state_task", 4096, NULL, 5, NULL);
-    xTaskCreate(ledControlTask, "led_ctrl_task", 4096, NULL, 5, NULL);
 }
 
 void app_main(void)
 {
     ESP_LOGI(TAG, "Application Starting up...");
     ld2410cSetup();
-    //ledc_init();
+    ledc_init();
 
-     uint8_t data[BUF_SIZE];
+    uint8_t data[BUF_SIZE];
     uint8_t frame_buf[LD2410C_FRAME_LEN] = {0};
     ld2410c_target_data_t parsed;
-   
-    //ld2410cStartTasks();
+
+    uint32_t current_duty = 0;
+    uint32_t last_duty = UINT32_MAX;
+    TickType_t last_movement_time = xTaskGetTickCount();
+    bool dim_triggered = false;
+    bool has_been_lit = false;
+    TickType_t fade_start_tick = 0;
+    uint32_t fade_start_duty = 0;
 
     while (1)
     {
-         for (;;)
-    {
-        int len = uart_read_bytes(UART_NUM, data, BUF_SIZE, pdMS_TO_TICKS(20));
-
-        if (len > 0)
+        for (;;)
         {
-            for (int i = 0; i < len; i++)
+            int len = uart_read_bytes(UART_NUM, data, BUF_SIZE, pdMS_TO_TICKS(20));
+
+            if (len > 0)
             {
-                // Shift left by 1 byte and append newest byte
-                for (int j = 0; j < LD2410C_FRAME_LEN - 1; j++)
+                for (int i = 0; i < len; i++)
                 {
-                    frame_buf[j] = frame_buf[j + 1];
-                }
-                frame_buf[LD2410C_FRAME_LEN - 1] = data[i];
+                    // Shift left by 1 byte and append newest byte
+                    for (int j = 0; j < LD2410C_FRAME_LEN - 1; j++)
+                    {
+                        frame_buf[j] = frame_buf[j + 1];
+                    }
+                    frame_buf[LD2410C_FRAME_LEN - 1] = data[i];
 
-                if (ld2410c_parse_frame(frame_buf, &parsed) && parsed.valid)
-                {
-                    ld2410c_log_data(&parsed);
+                    if (ld2410c_parse_frame(frame_buf, &parsed) && parsed.valid)
+                    {
+                        ld2410c_log_data(&parsed);
 
-                    // Send to state task; overwrite oldest unread item if queue is full
-                    // if (radar_state_queue != NULL &&
-                    //     xQueueSend(radar_state_queue, &parsed, 0) != pdTRUE)
-                    // {
-                    //     ld2410c_target_data_t dropped;
-                    //     //xQueueReceive(radar_state_queue, &dropped, 0);
-                    //     //xQueueSend(radar_state_queue, &parsed, 0);
-                    // }
+                        if (parsed.moving_energy >= MOVING_ENERGY_THRESHOLD)
+                        {
+                            last_movement_time = xTaskGetTickCount();
+                            dim_triggered = false;
+                            has_been_lit = true;
+                            current_duty = LEDC_MAX_DUTY;
+                            apply_duty(current_duty, &last_duty);
+                        }
+                    }
                 }
             }
+
+            TickType_t now = xTaskGetTickCount();
+
+            if (has_been_lit && !dim_triggered && ((now - last_movement_time) > pdMS_TO_TICKS(5000)))
+            {
+                dim_triggered = true;
+                fade_start_tick = now;
+                fade_start_duty = current_duty;
+            }
+
+            if (dim_triggered)
+            {
+                uint32_t elapsed_ms = (uint32_t)((now - fade_start_tick) * portTICK_PERIOD_MS);
+                if (elapsed_ms >= FADE_DURATION_MS)
+                {
+                    current_duty = 0;
+                    dim_triggered = false;
+                    has_been_lit = false;
+                }
+                else
+                {
+                    uint32_t remaining = FADE_DURATION_MS - elapsed_ms;
+                    current_duty = (fade_start_duty * remaining) / FADE_DURATION_MS;
+                }
+                apply_duty(current_duty, &last_duty);
+            }
+            vTaskDelay(pdMS_TO_TICKS(LOOP_PERIOD_MS));
         }
-    }
-        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

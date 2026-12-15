@@ -7,6 +7,14 @@
 ✅ LED strip on its own
 Combine everything
 
+
+## 2026-12-14: Refactor of task split
+**Goal:** Turn the 3 task split logic into one task within app_main
+**Did:** condensed everything and moved all logic to `app_main`
+**Observed:** build size got smaller, system worked like normal when logging. Added in updated logic for state control and led control, system still worked like normal
+**Surprises / bugs:** The bug that I had with ledc driver crashing is now fully gone, system has been running for hours with no restarting in the logs whatso ever. I was suprised with how more efficient running everything in the `app_main` was, and how easy it was to condence it.
+**Decisions:** Refactoring my 3 tasks down to one was the right move for the scale of this project, and made the project cleaner, and easier to debug and modify. 
+
 ## 2026-12-09: LED control task integration
 **Goal:** Seperate the LED control logic from the state control task into its own dedicated task and implement fading behavior for smooth transitions between different LED states.
 **Did:** Created the `updateLedStateTask` and `ledControlTask` to handle LED state updates and the led control commands respectively.
