@@ -8,6 +8,20 @@
 Combine everything
 
 
+## 2026-12-14: Refactor of task split
+**Goal:** Turn the 3 task split logic into one task within app_main
+**Did:** condensed everything and moved all logic to `app_main`
+**Observed:** build size got smaller, system worked like normal when logging. Added in updated logic for state control and led control, system still worked like normal
+**Surprises / bugs:** The bug that I had with ledc driver crashing is now fully gone, system has been running for hours with no restarting in the logs whatso ever. I was suprised with how more efficient running everything in the `app_main` was, and how easy it was to condence it.
+**Decisions:** Refactoring my 3 tasks down to one was the right move for the scale of this project, and made the project cleaner, and easier to debug and modify. 
+
+## 2026-12-09: LED control task integration
+**Goal:** Seperate the LED control logic from the state control task into its own dedicated task and implement fading behavior for smooth transitions between different LED states.
+**Did:** Created the `updateLedStateTask` and `ledControlTask` to handle LED state updates and the led control commands respectively.
+**Observed:** The LED fades smoothly when movement is no longer detected, and it immediately returns to full brightness when movement is detected again.
+**Surprises / bugs:** Had a bug with the ledc driver crashing when rapidely changing led brightness back to full in the middle a fade. It was trigging the `Interrupt Watchdog` and crashing Core 0, causing the entire system to reboot. Because I was not able to use the `ledc_fade_stop` function to safely stop the fade before setting a new brightness level, I had to forgo using the built-in fade mechanism and instead manually control the LED brightness transitions, allowing me to achieve smooth fading without crashing the driver. LED fade doesn't last the length of time I expected, so this must be fine-tuned futher. 
+**Decisions:** Manually control LED brightness transitions instead of using the built-in fade mechanism to avoid crashes and ensure smooth fading.
+
 ## 2026-11-24: LED integration
 **Goal:** Integrate the LED control with the state control task.
 **Did:** Added `ledOn()` and `ledOff()` functions, called them in the state control task based on the sensor state.
